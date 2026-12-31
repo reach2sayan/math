@@ -5,6 +5,9 @@
 #include "test_autodiff_reverse.hpp"
 #include <cstdint>
 #include <stdexcept>
+#ifndef BOOST_MATH_DISABLE_THREADS
+#include <thread>
+#endif
 #include <vector>
 
 template <class T>
@@ -339,6 +342,73 @@ void flat_linear_allocator_test_numbering()
   }
 }
 
+// contains() against a list of the elements, over rewinds to checkpoints at several depths, in and between blocks.
+void flat_linear_allocator_test_numbering_after_rewinds()
+{
+  rdiff_detail::flat_linear_allocator<int, 16, 6> a{};
+  std::vector<std::uint64_t> live;
+  std::vector<std::uint64_t> removed;
+  std::vector<size_t> checkpoints;
+  const auto check = [&]() {
+    CHECK_EQUAL(a.size(), live.size());
+    for (size_t i = 0; i < live.size(); ++i) {
+      CHECK_EQUAL(a.contains(live[i]), true);
+      CHECK_EQUAL(a[i], static_cast<int>(live[i] % 1000));
+    }
+    for (std::uint64_t n : removed) {
+      CHECK_EQUAL(a.contains(n), false);
+    }
+  };
+  const auto rewind_to = [&](size_t size) {
+    removed.insert(removed.end(), live.begin() + static_cast<std::ptrdiff_t>(size), live.end());
+    live.resize(size);
+    check();
+  };
+  for (size_t round = 0; round < 6; ++round) {
+    for (size_t depth = 0; depth < 4; ++depth) {
+      a.add_checkpoint();
+      checkpoints.push_back(a.size());
+      for (size_t i = 0; i < 5 + 9 * depth + round; ++i) { // the first of these can end on a block boundary
+        int* const item = a.emplace_back_ptr(0);
+        CHECK_EQUAL(item, &a[a.size() - 1]);
+        live.push_back(a.last_number());
+        *item = static_cast<int>(live.back() % 1000);
+      }
+      check();
+    }
+    a.rewind_to_last_checkpoint();
+    rewind_to(checkpoints.back());
+    a.rewind_to_checkpoint_at(checkpoints.size() - 3);
+    checkpoints.resize(checkpoints.size() - 2);
+    rewind_to(checkpoints.back());
+  }
+  a.rewind();
+  rewind_to(0);
+}
+
+#ifndef BOOST_MATH_DISABLE_THREADS
+// A variable is a constant on a thread that has no active tape yet, where a node can only be on another tape.
+void variable_without_active_tape()
+{
+  const rdiff::rvar<double, 1> x = 2.0;
+  double adjoint = 0;
+  std::thread([&]() {
+    rdiff::gradient_tape<double, 1, 16> tape;
+    auto* node = tape.emplace_active_multi_node<1>();
+    x.propagatex<0>(node, 3.0);
+    node->update_adjoint_v(1.0);
+    tape.backward_from(node);
+    adjoint = x.adjoint();
+    rdiff::rvar<double, 1> y = 5.0;
+    rdiff::rvar<double, 1> f = x * y;
+    f.backward();
+    CHECK_EQUAL(y.adjoint(), 2.0);
+  }).join();
+  CHECK_EQUAL(adjoint, 0.0);
+  CHECK_EQUAL(x.adjoint(), 0.0);
+}
+#endif
+
 int main()
 {
    boost::mp11::mp_for_each<boost::mp11::mp_transform<boost::mp11::mp_identity, all_float_types>>([](auto t) { flat_linear_allocator_constructors<typename decltype(t)::type>(); });
@@ -348,6 +418,10 @@ int main()
    flat_linear_allocator_test_destruction();
    flat_linear_allocator_test_contiguous();
    small_block_tape_test();
+   flat_linear_allocator_test_numbering_after_rewinds();
+#ifndef BOOST_MATH_DISABLE_THREADS
+   variable_without_active_tape();
+#endif
    flat_linear_allocator_test_numbering();
    boost::mp11::mp_for_each<boost::mp11::mp_transform<boost::mp11::mp_identity, boost::mp11::mp_list<float, double, cpp_bin_float_50>>>([](auto t) { second_order_tape_adds_no_first_order_nodes<typename decltype(t)::type>(); });
    return boost::math::test::report_errors();

@@ -71,8 +71,9 @@ private:
     static BOOST_MATH_FORCEINLINE bool all_zero(const RealType *adjoint)
     {
         RealType sum = 0;
-        for (size_t k = 0; k < lanes; k += 2)
+        for (size_t k = 0; k < lanes; k += 2) {
             sum += std::fabs(adjoint[k]) + std::fabs(adjoint[k + 1]);
+        }
         return sum == 0;
     }
 

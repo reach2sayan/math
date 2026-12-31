@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <type_traits>
@@ -250,7 +251,13 @@ private:
   std::vector<size_t> checkpoints_; //{0};
   // Elements are numbered in order of creation, and a number is never used again, not even by another
   // allocator. Within a run {index, number} both count up together; removing elements starts a new run.
-  std::vector<std::pair<size_t, std::uint64_t>> runs_;
+  using number_run = std::pair<size_t, std::uint64_t>;
+  std::vector<number_run> runs_;
+  // Copies of the last two runs: after a rewind to a checkpoint, these hold the elements before it and after it.
+  number_run last_run_;
+  number_run previous_run_{0, (std::numeric_limits<std::uint64_t>::max)()}; // contains no number if there is one run
+  // The block of element total_size_, once entered.
+  RealType* block_ = nullptr;
 
   // The numbers come in batches from one counter for all allocators (see new_batch_of_numbers): an allocator
   // takes a batch when it is created and another whenever it runs out, so neither the elements one allocator
@@ -259,9 +266,9 @@ private:
   static constexpr std::uint64_t batch_size = std::uint64_t(1) << batch_bits;
   static_assert(batch_bits <= 32 && buffer_size <= batch_size, "a block must fit in a batch of numbers");
   // The number after the current run's last.
-  std::uint64_t next_number() const { return runs_.back().second + (total_size_ - runs_.back().first); }
+  std::uint64_t next_number() const { return last_run_.second + (total_size_ - last_run_.first); }
   // How many numbers the current run's batch has left.
-  std::uint64_t numbers_left() const { return (runs_.back().second | (batch_size - 1)) + 1 - next_number(); }
+  std::uint64_t numbers_left() const { return (last_run_.second | (batch_size - 1)) + 1 - next_number(); }
   // Starts a run at element n, to be called while the elements from n on are still counted. The run goes on
   // from the last number, or in a new batch if this one has less than a block's worth left: elements are
   // numbered without a check until the next block is entered, which is at most a block's worth of them.
@@ -272,6 +279,9 @@ private:
       runs_.pop_back();
     }
     runs_.emplace_back(n, number);
+    last_run_     = runs_.back();
+    previous_run_ = runs_.size() > 1 ? runs_[runs_.size() - 2]
+                                     : number_run(0, (std::numeric_limits<std::uint64_t>::max)());
   }
 
 public:
@@ -295,14 +305,14 @@ public:
   size_t item_id() const noexcept { return total_size_ % buffer_size; }
 
 private:
-  // The storage for element i <= size(); blocks are allocated on first use and kept, so a rewound tape reuses them.
+  // The storage for element i == size(); blocks are allocated on first use and kept, so a rewound tape reuses them.
   BOOST_MATH_FORCEINLINE RealType* slot(size_t i)
   {
-    BOOST_MATH_ASSERT(i <= total_size_);
+    BOOST_MATH_ASSERT(i == total_size_);
     if (i % buffer_size == 0) {
       enter_block(i);
     }
-    return &(*data_[i / buffer_size])[i % buffer_size];
+    return block_ + i % buffer_size;
   }
   // Element i is the first of its block: allocates the block if it is new, and takes a new batch of numbers
   // if the current one could run out within the block. Kept out of line so slot() inlines to the check.
@@ -311,7 +321,8 @@ private:
     if (i / buffer_size == data_.size()) {
       data_.emplace_back(buffer_ptr(new buffer_type));
     }
-    if (i == total_size_ && numbers_left() < buffer_size) {
+    block_ = &(*data_[i / buffer_size])[0];
+    if (numbers_left() < buffer_size) {
       start_run(i);
     }
   }
@@ -343,10 +354,11 @@ private:
     }
     start_run(n);
     total_size_ = n;
+    block_      = &(*data_[n / buffer_size])[0];
   }
 
 public:
-  flat_linear_allocator() : runs_(1, {0, new_batch_of_numbers()}) { slot(0); }
+  flat_linear_allocator() : runs_(1, {0, new_batch_of_numbers()}), last_run_(runs_.back()) { slot(0); }
   flat_linear_allocator(const flat_linear_allocator&) = delete;
   flat_linear_allocator& operator=(const flat_linear_allocator&) = delete;
   flat_linear_allocator(flat_linear_allocator&&) = delete;
@@ -424,9 +436,16 @@ public:
   template<typename... Args>
   iterator emplace_back(Args&&... args)
   {
-    new (slot(total_size_)) RealType(std::forward<Args>(args)...);
-    ++total_size_;
+    emplace_back_ptr(std::forward<Args>(args)...);
     return iterator(this, total_size_ - 1);
+  }
+  /** @brief same as emplace_back, but returns a plain pointer */
+  template<typename... Args>
+  RealType* emplace_back_ptr(Args&&... args)
+  {
+    RealType* const item = new (slot(total_size_)) RealType(std::forward<Args>(args)...);
+    ++total_size_;
+    return item;
   }
   /** @brief default constructs n objects at end of
    * data structure, n known at compile time */
@@ -459,10 +478,8 @@ public:
       emplace_back(value);
     }
     RealType* const first = n > 0 ? slot(total_size_) : nullptr;
-    for (size_t i = 0; i < n; ++i) {
-      new (first + i) RealType(value);
-      ++total_size_; // one at a time, so a throwing constructor leaves the size right
-    }
+    std::uninitialized_fill_n(first, n, value);
+    total_size_ += n;
     return first;
   }
 
@@ -472,6 +489,12 @@ public:
   /** @brief whether the element with this number is still here */
   bool contains(std::uint64_t number) const
   {
+    if (number >= last_run_.second) {
+      return number - last_run_.second < total_size_ - last_run_.first;
+    }
+    if (number >= previous_run_.second) {
+      return number - previous_run_.second < last_run_.first - previous_run_.first;
+    }
     size_t end = total_size_;
     for (auto run = runs_.rbegin(); run != runs_.rend(); ++run) {
       if (number >= run->second) {

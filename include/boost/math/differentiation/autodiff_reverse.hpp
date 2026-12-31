@@ -164,7 +164,7 @@ public:
     // no derivatives or arguments
     gradient_node<RealType, DerivativeOrder> *emplace_leaf_node()
     {
-        return &*gradient_nodes_.emplace_back();
+        return gradient_nodes_.emplace_back_ptr();
     };
 
     // single argument, single derivative
@@ -178,7 +178,7 @@ public:
     gradient_node<RealType, DerivativeOrder> *emplace_active_multi_node()
     {
         static_assert(n <= buffer_size, "A node cannot have more arguments than buffer_size.");
-        gradient_node<RealType, DerivativeOrder> *node = &*gradient_nodes_.emplace_back();
+        gradient_node<RealType, DerivativeOrder> *node = gradient_nodes_.emplace_back_ptr();
         node->n_                      = n;
         // emulate if constexpr
         return fill_node_at_compile_time<n>(std::integral_constant<bool, (n > 0)>{}, node);
@@ -187,7 +187,7 @@ public:
     // same as above at runtime
     gradient_node<RealType, DerivativeOrder> *emplace_active_multi_node(size_t n)
     {
-        gradient_node<RealType, DerivativeOrder> *node = &*gradient_nodes_.emplace_back();
+        gradient_node<RealType, DerivativeOrder> *node = gradient_nodes_.emplace_back_ptr();
         node->n_                      = n;
         if (n > 0) {
             node->edges_ = edges_.emplace_back_contiguous(n);
@@ -351,11 +351,24 @@ public:
 };
 
 /****************************************************************************************************************/
+namespace detail {
+// The tape of get_active_tape. pointer is null while there is none, and is read without the check for the
+// first use that the tape itself needs.
 template<typename RealType, size_t DerivativeOrder>
-inline gradient_tape<RealType, DerivativeOrder, BOOST_MATH_BUFFER_SIZE> &get_active_tape()
+struct active_tape : gradient_tape<RealType, DerivativeOrder, BOOST_MATH_BUFFER_SIZE>
 {
-    static BOOST_MATH_THREAD_LOCAL gradient_tape<RealType, DerivativeOrder, BOOST_MATH_BUFFER_SIZE>
-                                   tape;
+    static BOOST_MATH_THREAD_LOCAL const active_tape *pointer;
+    active_tape() { pointer = this; }
+    ~active_tape() { pointer = nullptr; }
+};
+template<typename RealType, size_t DerivativeOrder>
+BOOST_MATH_THREAD_LOCAL const active_tape<RealType, DerivativeOrder> *active_tape<RealType, DerivativeOrder>::pointer = nullptr;
+} // namespace detail
+
+template<typename RealType, size_t DerivativeOrder>
+BOOST_MATH_FORCEINLINE gradient_tape<RealType, DerivativeOrder, BOOST_MATH_BUFFER_SIZE> &get_active_tape()
+{
+    static BOOST_MATH_THREAD_LOCAL detail::active_tape<RealType, DerivativeOrder> tape;
     return tape;
 }
 
@@ -365,9 +378,9 @@ class rvar : public expression<RealType, DerivativeOrder, rvar<RealType, Derivat
 private:
     using inner_t = rvar_t<RealType, DerivativeOrder - 1>;
     friend class gradient_node<RealType, DerivativeOrder>;
-    inner_t                  value_;
     gradient_node<RealType, DerivativeOrder> *node_ = nullptr;
     std::uint64_t            number_ = 0; // of node_
+    inner_t                  value_;
     template<typename, size_t>
     friend class rvar;
     template<typename>
@@ -376,8 +389,8 @@ private:
     friend class detail::multi_sweep;
     static constexpr std::uint64_t unrecorded_number = ~std::uint64_t(0); // of no node
     rvar(detail::unrecorded<rvar>, const RealType &value)
-        : value_(detail::unrecorded<inner_t>::make(value))
-        , number_(unrecorded_number)
+        : number_(unrecorded_number)
+        , value_(detail::unrecorded<inner_t>::make(value))
     {}
     bool is_unrecorded() const { return number_ == unrecorded_number; }
     /*****************************************************************************************/
@@ -450,7 +463,11 @@ private:
     }
 
     // false once the tape is cleared or rewound past the node
-    bool on_tape() const { return get_active_tape<RealType, DerivativeOrder>().contains(number_); }
+    bool on_tape() const
+    {
+        const auto *const tape = detail::active_tape<RealType, DerivativeOrder>::pointer;
+        return tape && tape->contains(number_);
+    }
     void ensure_on_tape()
     {
         if (!on_tape())
