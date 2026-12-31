@@ -717,12 +717,12 @@ void hessian_is_row_by_row(const std::vector<T> &at, F f)
         const auto want = grad(gradient[i], xs);
         CHECK_EQUAL(got[i].size(), want.size());
         for (std::size_t j = 0; j < want.size(); ++j) {
-            CHECK_EQUAL(same(got[i][j], want[j]), true);
+            CHECK_TRUE(same(got[i][j], want[j]));
         }
     }
     const auto want_left = left_adjoints();
     for (std::size_t i = 0; i < want_left.size(); ++i) {
-        CHECK_EQUAL(same(got_left[i], want_left[i]), true);
+        CHECK_TRUE(same(got_left[i], want_left[i]));
     }
     tape_2.clear();
     tape_1.clear();
