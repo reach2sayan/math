@@ -708,10 +708,10 @@ void hessian_is_row_by_row(const std::vector<T> &at, F f)
         return ((boost::math::isnan)(a) && (boost::math::isnan)(b))
                || (a == b && (boost::math::signbit)(a) == (boost::math::signbit)(b));
     };
-    rvar<T, 2> y         = f(x);
-    const auto got       = hess(y, xs);
-    const auto got_left  = left_adjoints();
-    auto       gradient  = grad(y, xs);
+    rvar<T, 2> y        = f(x);
+    const auto got      = hess(y, xs);
+    const auto got_left = left_adjoints();
+    auto       gradient = grad(y, xs);
     CHECK_EQUAL(got.size(), at.size());
     for (std::size_t i = 0; i < gradient.size(); ++i) {
         const auto want = grad(gradient[i], xs);
@@ -769,13 +769,14 @@ void hessian_rows()
 void hessian_of_long_tape()
 {
     using V = rvar<double, 2>;
-    hessian_is_row_by_row(std::vector<double>{0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9}, [](const std::vector<V> &x) {
-        V s = 0.0;
-        for (std::size_t i = 0; i < 20000; ++i) {
-            s = 0.5 * s * x[i % 9] + x[(i + 1) % 9];
-        }
-        return s;
-    });
+    hessian_is_row_by_row(std::vector<double>{0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9},
+                          [](const std::vector<V> &x) {
+                              V s = 0.0;
+                              for (std::size_t i = 0; i < 20000; ++i) {
+                                  s = 0.5 * s * x[i % 9] + x[(i + 1) % 9];
+                              }
+                              return s;
+                          });
 }
 
 // The rows of an order 3 function are rvars, those of its gradient's Hessians are not.
