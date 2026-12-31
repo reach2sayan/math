@@ -257,6 +257,56 @@ rvar<RealType, DerivativeOrder> atanh(const expression<RealType, DerivativeOrder
 {
     return atanh_expr<RealType, DerivativeOrder, ARG>(arg, static_cast<RealType>(0.0));
 }
+template<typename RealType, size_t DerivativeOrder, typename ARG>
+rvar<RealType, DerivativeOrder> log1p(const expression<RealType, DerivativeOrder, ARG> &arg)
+{
+    return log1p_expr<RealType, DerivativeOrder, ARG>(arg, static_cast<RealType>(0.0));
+}
+template<typename RealType, size_t DerivativeOrder, typename ARG>
+rvar<RealType, DerivativeOrder> expm1(const expression<RealType, DerivativeOrder, ARG> &arg)
+{
+    return expm1_expr<RealType, DerivativeOrder, ARG>(arg, static_cast<RealType>(0.0));
+}
+template<typename RealType, size_t DerivativeOrder, typename ARG>
+rvar<RealType, DerivativeOrder> log2(const expression<RealType, DerivativeOrder, ARG> &arg)
+{
+    return log2_expr<RealType, DerivativeOrder, ARG>(arg, static_cast<RealType>(0.0));
+}
+template<typename RealType, size_t DerivativeOrder, typename ARG>
+rvar<RealType, DerivativeOrder> exp2(const expression<RealType, DerivativeOrder, ARG> &arg)
+{
+    return float_pow_expr_expr<RealType, DerivativeOrder, ARG>(arg, static_cast<RealType>(2.0));
+}
+template<typename RealType, size_t DerivativeOrder, typename ARG>
+rvar<RealType, DerivativeOrder> cbrt(const expression<RealType, DerivativeOrder, ARG> &arg)
+{
+    return cbrt_expr<RealType, DerivativeOrder, ARG>(arg, static_cast<RealType>(0.0));
+}
+template<typename RealType, size_t DerivativeOrder, typename LHS, typename RHS>
+rvar<RealType, DerivativeOrder> hypot(
+    const expression<RealType, DerivativeOrder, LHS> &lhs,
+    const expression<RealType, DerivativeOrder, RHS> &rhs)
+{
+    return hypot_expr<RealType, DerivativeOrder, LHS, RHS>(lhs, rhs);
+}
+template<typename RealType2,
+         typename RealType,
+         size_t DerivativeOrder,
+         typename ARG,
+         typename = typename std::enable_if<!detail::is_expression<RealType2>::value>::type>
+rvar<RealType, DerivativeOrder> hypot(const expression<RealType, DerivativeOrder, ARG> &arg, const RealType2 &v)
+{
+    return hypot_float_expr<RealType, DerivativeOrder, ARG>(arg, static_cast<RealType>(v));
+}
+template<typename RealType2,
+         typename RealType,
+         size_t DerivativeOrder,
+         typename ARG,
+         typename = typename std::enable_if<!detail::is_expression<RealType2>::value>::type>
+rvar<RealType, DerivativeOrder> hypot(const RealType2 &v, const expression<RealType, DerivativeOrder, ARG> &arg)
+{
+    return hypot_float_expr<RealType, DerivativeOrder, ARG>(arg, static_cast<RealType>(v));
+}
 } // namespace reverse_mode
 } // namespace differentiation
 BOOST_MATH_NAMESPACE_END

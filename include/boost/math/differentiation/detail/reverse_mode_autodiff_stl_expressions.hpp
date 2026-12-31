@@ -12,6 +12,7 @@
 #include <boost/math/differentiation/detail/reverse_mode_autodiff_basic_ops_no_et.hpp>
 #endif
 
+#include <boost/math/constants/constants.hpp>
 #include <boost/math/differentiation/detail/reverse_mode_autodiff_expression_template_base.hpp>
 #include <boost/math/special_functions/round.hpp>
 #include <boost/math/special_functions/trunc.hpp>
@@ -868,6 +869,159 @@ struct fmod_right_float_expr
                                     const RealType & /*constant*/)
     {
         return detail::unrecorded<inner_t>::make(static_cast<RealType>(1));
+    }
+};
+template<typename RealType, size_t DerivativeOrder, typename ARG>
+struct log1p_expr : public abstract_unary_expression<RealType, DerivativeOrder, ARG, log1p_expr<RealType,DerivativeOrder, ARG>>,
+      public detail::reusable_operation
+{
+    /** @brief log1p(x)
+     *  d/dx log1p(x) = 1/(1+x)
+      * */
+    using inner_t    = rvar_t<RealType, DerivativeOrder - 1>;
+
+    explicit log1p_expr(const expression<RealType, DerivativeOrder, ARG> &arg_expr, const RealType &v)
+        : abstract_unary_expression<RealType, DerivativeOrder, ARG, log1p_expr<RealType,DerivativeOrder, ARG>>(arg_expr, v){};
+
+    inner_t evaluate() const
+    {
+        using std::log1p;
+        return log1p(this->arg.evaluate());
+    }
+    static const inner_t derivative(const inner_t &argv,
+                                    const inner_t & /*v*/,
+                                    const RealType & /*constant*/)
+    {
+        return static_cast<RealType>(1.0) / (static_cast<RealType>(1.0) + argv);
+    }
+};
+
+template<typename RealType, size_t DerivativeOrder, typename ARG>
+struct expm1_expr : public abstract_unary_expression<RealType, DerivativeOrder, ARG, expm1_expr<RealType,DerivativeOrder, ARG>>,
+      public detail::reusable_operation
+{
+    /** @brief expm1(x)
+     *  d/dx expm1(x) = exp(x), not expm1(x) + 1, which cancels for x << 0
+      * */
+    using inner_t    = rvar_t<RealType, DerivativeOrder - 1>;
+
+    explicit expm1_expr(const expression<RealType, DerivativeOrder, ARG> &arg_expr, const RealType &v)
+        : abstract_unary_expression<RealType, DerivativeOrder, ARG, expm1_expr<RealType,DerivativeOrder, ARG>>(arg_expr, v){};
+
+    inner_t evaluate() const
+    {
+        using std::expm1;
+        return expm1(this->arg.evaluate());
+    }
+    static const inner_t derivative(const inner_t &argv,
+                                    const inner_t & /*v*/,
+                                    const RealType & /*constant*/)
+    {
+        BOOST_MATH_STD_USING
+        return exp(argv);
+    }
+};
+
+template<typename RealType, size_t DerivativeOrder, typename ARG>
+struct log2_expr : public abstract_unary_expression<RealType, DerivativeOrder, ARG, log2_expr<RealType,DerivativeOrder, ARG>>,
+      public detail::reusable_operation
+{
+    /** @brief log2(x)
+     *  d/dx log2(x) = 1/(x * log(2))
+      * */
+    using inner_t    = rvar_t<RealType, DerivativeOrder - 1>;
+
+    explicit log2_expr(const expression<RealType, DerivativeOrder, ARG> &arg_expr, const RealType &v)
+        : abstract_unary_expression<RealType, DerivativeOrder, ARG, log2_expr<RealType,DerivativeOrder, ARG>>(arg_expr, v){};
+
+    inner_t evaluate() const
+    {
+        BOOST_MATH_STD_USING
+        return log2(this->arg.evaluate());
+    }
+    static const inner_t derivative(const inner_t &argv,
+                                    const inner_t & /*v*/,
+                                    const RealType & /*constant*/)
+    {
+        return static_cast<RealType>(1.0) / (argv * constants::ln_two<RealType>());
+    }
+};
+
+template<typename RealType, size_t DerivativeOrder, typename ARG>
+struct cbrt_expr : public abstract_unary_expression<RealType, DerivativeOrder, ARG, cbrt_expr<RealType,DerivativeOrder, ARG>>,
+      public detail::reusable_operation
+{
+    /** @brief cbrt(x)
+     *  d/dx cbrt(x) = 1/(3 cbrt(x)^2)
+      * */
+    using inner_t    = rvar_t<RealType, DerivativeOrder - 1>;
+
+    explicit cbrt_expr(const expression<RealType, DerivativeOrder, ARG> &arg_expr, const RealType &v)
+        : abstract_unary_expression<RealType, DerivativeOrder, ARG, cbrt_expr<RealType,DerivativeOrder, ARG>>(arg_expr, v){};
+
+    inner_t evaluate() const
+    {
+        using std::cbrt;
+        return cbrt(this->arg.evaluate());
+    }
+    static const inner_t derivative(const inner_t & /*argv*/,
+                                    const inner_t &v,
+                                    const RealType & /*constant*/)
+    {
+        return static_cast<RealType>(1.0) / (static_cast<RealType>(3.0) * v * v);
+    }
+};
+
+template<typename RealType, size_t DerivativeOrder, typename LHS, typename RHS>
+struct hypot_expr
+    : public abstract_binary_expression<RealType, DerivativeOrder, LHS, RHS, hypot_expr<RealType, DerivativeOrder, LHS, RHS>>,
+      public detail::reusable_operation
+{
+    /** @brief hypot(x,y)
+     *  d/dx hypot(x,y) = x/hypot(x,y)
+      * */
+    using inner_t    = rvar_t<RealType, DerivativeOrder - 1>;
+
+    explicit hypot_expr(const expression<RealType, DerivativeOrder, LHS> &left_hand_expr,
+                        const expression<RealType, DerivativeOrder, RHS> &right_hand_expr)
+        : abstract_binary_expression<RealType, DerivativeOrder, LHS, RHS, hypot_expr<RealType, DerivativeOrder, LHS, RHS>>(
+              left_hand_expr, right_hand_expr)
+    {}
+
+    inner_t evaluate() const
+    {
+        using std::hypot;
+        return hypot(this->lhs.evaluate(), this->rhs.evaluate());
+    }
+    static const inner_t left_derivative(const inner_t &l, const inner_t & /*r*/, const inner_t &v)
+    {
+        return l / v;
+    }
+    static const inner_t right_derivative(const inner_t & /*l*/, const inner_t &r, const inner_t &v)
+    {
+        return r / v;
+    }
+};
+
+template<typename RealType, size_t DerivativeOrder, typename ARG>
+struct hypot_float_expr : public abstract_unary_expression<RealType, DerivativeOrder, ARG, hypot_float_expr<RealType,DerivativeOrder, ARG>>,
+      public detail::reusable_operation
+{
+    /** @brief hypot(rvar,float) or hypot(float,rvar)
+      * */
+    using inner_t    = rvar_t<RealType, DerivativeOrder - 1>;
+
+    explicit hypot_float_expr(const expression<RealType, DerivativeOrder, ARG> &arg_expr, const RealType &v)
+        : abstract_unary_expression<RealType, DerivativeOrder, ARG, hypot_float_expr<RealType,DerivativeOrder, ARG>>(arg_expr, v){};
+
+    inner_t evaluate() const
+    {
+        using std::hypot;
+        return hypot(this->arg.evaluate(), this->constant);
+    }
+    static const inner_t derivative(const inner_t &argv, const inner_t &v, const RealType & /*constant*/)
+    {
+        return argv / v;
     }
 };
 /**************************************************************************************************/

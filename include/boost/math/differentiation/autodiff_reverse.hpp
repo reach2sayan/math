@@ -32,10 +32,12 @@
 #include <boost/math/special_functions/atanh.hpp>
 #include <boost/math/special_functions/digamma.hpp>
 #include <boost/math/special_functions/erf.hpp>
+#include <boost/math/special_functions/fpclassify.hpp>
 #include <boost/math/special_functions/gamma.hpp>
 #include <boost/math/special_functions/lambert_w.hpp>
 #include <boost/math/special_functions/polygamma.hpp>
 #include <boost/math/special_functions/round.hpp>
+#include <boost/math/special_functions/sign.hpp>
 #include <boost/math/special_functions/trunc.hpp>
 #include <boost/math/tools/config.hpp>
 #include <boost/math/tools/promotion.hpp>
@@ -707,6 +709,110 @@ rvar<RealType, DerivativeOrder> fma(const expression<RealType, DerivativeOrder, 
                                     const expression<RealType, DerivativeOrder, C> &c)
 {
     return a * b + c;
+}
+
+// A tie goes to the first argument. A NaN is ignored, as in std::fmin and std::fmax.
+template<typename RealType, size_t DerivativeOrder, typename LHS, typename RHS>
+rvar<RealType, DerivativeOrder> fmin(const expression<RealType, DerivativeOrder, LHS> &lhs,
+                                     const expression<RealType, DerivativeOrder, RHS> &rhs)
+{
+    const rvar<RealType, DerivativeOrder> x = lhs;
+    const rvar<RealType, DerivativeOrder> y = rhs;
+    return x <= y || (BOOST_MATH_NAMESPACE::isnan)(y.item()) ? x : y;
+}
+template<typename RealType2,
+         typename RealType,
+         size_t DerivativeOrder,
+         typename ARG,
+         typename = typename std::enable_if<!detail::is_expression<RealType2>::value>::type>
+rvar<RealType, DerivativeOrder> fmin(const expression<RealType, DerivativeOrder, ARG> &lhs, const RealType2 &rhs)
+{
+    const rvar<RealType, DerivativeOrder> x = lhs;
+    const RealType                        y = static_cast<RealType>(rhs);
+    return x <= y || (BOOST_MATH_NAMESPACE::isnan)(y) ? x : rvar<RealType, DerivativeOrder>(y);
+}
+template<typename RealType2,
+         typename RealType,
+         size_t DerivativeOrder,
+         typename ARG,
+         typename = typename std::enable_if<!detail::is_expression<RealType2>::value>::type>
+rvar<RealType, DerivativeOrder> fmin(const RealType2 &lhs, const expression<RealType, DerivativeOrder, ARG> &rhs)
+{
+    const RealType                        x = static_cast<RealType>(lhs);
+    const rvar<RealType, DerivativeOrder> y = rhs;
+    return x <= y || (BOOST_MATH_NAMESPACE::isnan)(y.item()) ? rvar<RealType, DerivativeOrder>(x) : y;
+}
+template<typename RealType, size_t DerivativeOrder, typename LHS, typename RHS>
+rvar<RealType, DerivativeOrder> fmax(const expression<RealType, DerivativeOrder, LHS> &lhs,
+                                     const expression<RealType, DerivativeOrder, RHS> &rhs)
+{
+    const rvar<RealType, DerivativeOrder> x = lhs;
+    const rvar<RealType, DerivativeOrder> y = rhs;
+    return x >= y || (BOOST_MATH_NAMESPACE::isnan)(y.item()) ? x : y;
+}
+template<typename RealType2,
+         typename RealType,
+         size_t DerivativeOrder,
+         typename ARG,
+         typename = typename std::enable_if<!detail::is_expression<RealType2>::value>::type>
+rvar<RealType, DerivativeOrder> fmax(const expression<RealType, DerivativeOrder, ARG> &lhs, const RealType2 &rhs)
+{
+    const rvar<RealType, DerivativeOrder> x = lhs;
+    const RealType                        y = static_cast<RealType>(rhs);
+    return x >= y || (BOOST_MATH_NAMESPACE::isnan)(y) ? x : rvar<RealType, DerivativeOrder>(y);
+}
+template<typename RealType2,
+         typename RealType,
+         size_t DerivativeOrder,
+         typename ARG,
+         typename = typename std::enable_if<!detail::is_expression<RealType2>::value>::type>
+rvar<RealType, DerivativeOrder> fmax(const RealType2 &lhs, const expression<RealType, DerivativeOrder, ARG> &rhs)
+{
+    const RealType                        x = static_cast<RealType>(lhs);
+    const rvar<RealType, DerivativeOrder> y = rhs;
+    return x >= y || (BOOST_MATH_NAMESPACE::isnan)(y.item()) ? rvar<RealType, DerivativeOrder>(x) : y;
+}
+template<typename RealType2,
+         typename RealType,
+         size_t DerivativeOrder,
+         typename ARG,
+         typename = typename std::enable_if<!detail::is_expression<RealType2>::value>::type>
+rvar<RealType, DerivativeOrder> copysign(const expression<RealType, DerivativeOrder, ARG> &magnitude, const RealType2 &sign)
+{
+    const rvar<RealType, DerivativeOrder> x = magnitude;
+    if ((BOOST_MATH_NAMESPACE::signbit)(x.item()) == (BOOST_MATH_NAMESPACE::signbit)(static_cast<RealType>(sign)))
+        return x;
+    return -x;
+}
+template<typename RealType2,
+         typename RealType,
+         size_t DerivativeOrder,
+         typename ARG,
+         typename = typename std::enable_if<!detail::is_expression<RealType2>::value>::type>
+rvar<RealType, DerivativeOrder> copysign(const RealType2 &magnitude, const expression<RealType, DerivativeOrder, ARG> &sign)
+{
+    return static_cast<RealType>((BOOST_MATH_NAMESPACE::copysign)(static_cast<RealType>(magnitude), static_cast<RealType>(sign.evaluate())));
+}
+template<typename RealType, size_t DerivativeOrder, typename LHS, typename RHS>
+rvar<RealType, DerivativeOrder> copysign(const expression<RealType, DerivativeOrder, LHS> &magnitude,
+                                         const expression<RealType, DerivativeOrder, RHS> &sign)
+{
+    return copysign(magnitude, static_cast<RealType>(sign.evaluate()));
+}
+template<typename RealType, size_t DerivativeOrder, typename ARG>
+bool (isnan)(const expression<RealType, DerivativeOrder, ARG> &arg)
+{
+    return (BOOST_MATH_NAMESPACE::isnan)(static_cast<RealType>(arg.evaluate()));
+}
+template<typename RealType, size_t DerivativeOrder, typename ARG>
+bool (isinf)(const expression<RealType, DerivativeOrder, ARG> &arg)
+{
+    return (BOOST_MATH_NAMESPACE::isinf)(static_cast<RealType>(arg.evaluate()));
+}
+template<typename RealType, size_t DerivativeOrder, typename ARG>
+bool (isfinite)(const expression<RealType, DerivativeOrder, ARG> &arg)
+{
+    return (BOOST_MATH_NAMESPACE::isfinite)(static_cast<RealType>(arg.evaluate()));
 }
 
 namespace detail {

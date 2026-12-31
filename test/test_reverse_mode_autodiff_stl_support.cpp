@@ -1062,6 +1062,148 @@ void test_func_1_fourth_derivative()
     }
 }
 
+// f(x) of order 2 against its value and first two derivatives
+template<typename T, typename F>
+void check_two_derivatives(F f, const T &x_v, const T &value, const T &first, const T &second)
+{
+    get_active_tape<T, 2>().clear();
+    rvar<T, 2> x = x_v;
+    rvar<T, 2> y = f(x);
+    CHECK_ULP_CLOSE(value, y.item(), 20);
+    CHECK_ULP_CLOSE(first, grad(y, &x)[0].item(), 20);
+    CHECK_ULP_CLOSE(second, hess(y, &x)[0][0], 50);
+    get_active_tape<T, 2>().clear();
+}
+
+template<class T>
+void test_exponentials_and_logarithms()
+{
+    using std::exp;
+    using std::expm1;
+    using std::log;
+    using std::log1p;
+    const T ln2 = boost::math::constants::ln_two<T>();
+    for (const T &x : {T(-0.75), T(1) / 1024, T(0.5), T(3)}) {
+        const T u = 1 + x;
+        check_two_derivatives<T>([](const auto &z) { return log1p(z); }, x, log1p(x), 1 / u, -1 / (u * u));
+        check_two_derivatives<T>([](const auto &z) { return expm1(z); }, x, expm1(x), exp(x), exp(x));
+        const T p = exp(x * ln2);
+        check_two_derivatives<T>([](const auto &z) { return exp2(z); }, x, p, p * ln2, p * ln2 * ln2);
+    }
+    // expm1(x) + 1 is 0 or inaccurate here
+    check_two_derivatives<T>([](const auto &z) { return expm1(z); }, -40, expm1(T(-40)), exp(T(-40)), exp(T(-40)));
+    for (const T &x : {T(0.125), T(3), T(100)}) {
+        check_two_derivatives<T>([](const auto &z) { return log2(z); }, x, log(x) / ln2, 1 / (x * ln2), -1 / (x * x * ln2));
+    }
+}
+
+template<class T>
+void test_cbrt()
+{
+    for (const T &r : {T(-2), T(0.5), T(3)}) {
+        check_two_derivatives<T>([](const auto &z) { return cbrt(z); }, r * r * r, r, 1 / (3 * r * r), -2 / (9 * r * r * r * r * r));
+    }
+    rvar<T, 1> x = T(0);
+    rvar<T, 1> y = cbrt(x);
+    CHECK_EQUAL(T(grad(y, &x)[0]), std::numeric_limits<T>::infinity());
+}
+
+template<class T>
+void test_hypot()
+{
+    get_active_tape<T, 2>().clear();
+    rvar<T, 2> x = T(3);
+    rvar<T, 2> y = T(-4);
+    rvar<T, 2> z = hypot(x, y);
+    CHECK_ULP_CLOSE(T(5), z.item(), 2);
+    auto g = grad(z, &x, &y);
+    CHECK_ULP_CLOSE(T(3) / 5, g[0].item(), 5);
+    CHECK_ULP_CLOSE(T(-4) / 5, g[1].item(), 5);
+    auto h = hess(z, &x, &y);
+    CHECK_ULP_CLOSE(T(16) / 125, h[0][0], 20);
+    CHECK_ULP_CLOSE(T(12) / 125, h[0][1], 20);
+    CHECK_ULP_CLOSE(T(12) / 125, h[1][0], 20);
+    CHECK_ULP_CLOSE(T(9) / 125, h[1][1], 20);
+    get_active_tape<T, 2>().clear();
+
+    check_two_derivatives<T>([](const auto &a) { return hypot(a, 4); }, 3, 5, T(3) / 5, T(16) / 125);
+    check_two_derivatives<T>([](const auto &a) { return hypot(T(4), a); }, -3, 5, T(-3) / 5, T(16) / 125);
+
+    // x*x would overflow
+    const T    big = (std::numeric_limits<T>::max)() / 16;
+    rvar<T, 1> a   = 3 * big;
+    rvar<T, 1> b   = 4 * big;
+    rvar<T, 1> c   = hypot(a, b);
+    auto       gc  = grad(c, &a, &b);
+    CHECK_ULP_CLOSE(T(3) / 5, gc[0], 5);
+    CHECK_ULP_CLOSE(T(4) / 5, gc[1], 5);
+}
+
+// the value of f(x, y) and its gradient
+template<typename T, typename F>
+void check_gradient(F f, const T &x_v, const T &y_v, const T &value, const T &dx, const T &dy)
+{
+    rvar<T, 1> x = x_v;
+    rvar<T, 1> y = y_v;
+    rvar<T, 1> z = f(x, y);
+    auto       g = grad(z, &x, &y);
+    CHECK_EQUAL(value, z.item());
+    CHECK_EQUAL(dx, T(g[0]));
+    CHECK_EQUAL(dy, T(g[1]));
+}
+
+template<class T>
+void test_fmin_fmax_copysign()
+{
+    const T    nan  = std::numeric_limits<T>::quiet_NaN();
+    const auto fmin_ = [](const auto &x, const auto &y) { return fmin(x, y); };
+    const auto fmax_ = [](const auto &x, const auto &y) { return fmax(x, y); };
+    check_gradient<T>(fmin_, 1, 2, 1, 1, 0);
+    check_gradient<T>(fmin_, 2, 1, 1, 0, 1);
+    check_gradient<T>(fmax_, 1, 2, 2, 0, 1);
+    check_gradient<T>(fmax_, 2, 1, 2, 1, 0);
+    // a tie goes to the first argument, and a NaN is ignored
+    check_gradient<T>(fmin_, 1, 1, 1, 1, 0);
+    check_gradient<T>(fmax_, 1, 1, 1, 1, 0);
+    check_gradient<T>(fmin_, nan, 1, 1, 0, 1);
+    check_gradient<T>(fmin_, 1, nan, 1, 1, 0);
+    check_gradient<T>(fmax_, nan, 1, 1, 0, 1);
+    check_gradient<T>(fmax_, 1, nan, 1, 1, 0);
+    check_gradient<T>([](const auto &x, const auto &y) { return fmax(2 * x, 0) + fmin(T(1), x * y); }, 3, -2, 0, 0, 3);
+
+    const auto copysign_ = [](const auto &x, const auto &y) { return copysign(x, y); };
+    check_gradient<T>(copysign_, 3, 2, 3, 1, 0);
+    check_gradient<T>(copysign_, 3, -2, -3, -1, 0);
+    check_gradient<T>(copysign_, -3, 2, 3, -1, 0);
+    check_gradient<T>(copysign_, -3, -2, -3, 1, 0);
+    check_gradient<T>([](const auto &x, const auto &y) { return copysign(x * y, -1) + copysign(T(5), y); }, 3, 2, -1, -2, -3);
+
+    const rvar<T, 2> minus_zero = -T(0);
+    CHECK_EQUAL(T(-3), copysign(rvar<T, 2>(T(3)), minus_zero).item());
+    CHECK_EQUAL(T(-3), copysign(T(3), minus_zero).item());
+
+    check_two_derivatives<T>([](const auto &x) { return fmin(T(20), x * x * x); }, 2, 8, 12, 12);
+    check_two_derivatives<T>([](const auto &x) { return fmax(x * x * x, x); }, 2, 8, 12, 12);
+    check_two_derivatives<T>([](const auto &x) { return copysign(x * x * x, T(-1)); }, 2, -8, -12, -12);
+}
+
+template<class T>
+void test_classification()
+{
+    const rvar<T, 2> one = T(1);
+    const rvar<T, 2> inf = std::numeric_limits<T>::infinity();
+    const rvar<T, 2> nan = std::numeric_limits<T>::quiet_NaN();
+    CHECK_EQUAL((isnan)(one), false);
+    CHECK_EQUAL((isnan)(inf), false);
+    CHECK_EQUAL((isnan)(nan + one), true);
+    CHECK_EQUAL((isinf)(one), false);
+    CHECK_EQUAL((isinf)(-inf * one), true);
+    CHECK_EQUAL((isinf)(nan), false);
+    CHECK_EQUAL((isfinite)(one + one), true);
+    CHECK_EQUAL((isfinite)(inf), false);
+    CHECK_EQUAL((isfinite)(nan), false);
+}
+
 int main()
 {
    boost::mp11::mp_for_each<boost::mp11::mp_transform<boost::mp11::mp_identity, all_float_types>>([](auto t) { test_fabs<typename decltype(t)::type>(); });
@@ -1099,5 +1241,10 @@ int main()
    boost::mp11::mp_for_each<boost::mp11::mp_transform<boost::mp11::mp_identity, all_float_types>>([](auto t) { test_func_1_second_derivative_and_hessian<typename decltype(t)::type>(); });
    boost::mp11::mp_for_each<boost::mp11::mp_transform<boost::mp11::mp_identity, all_float_types>>([](auto t) { test_func_1_order_3_der<typename decltype(t)::type>(); });
    boost::mp11::mp_for_each<boost::mp11::mp_transform<boost::mp11::mp_identity, all_float_types>>([](auto t) { test_func_1_fourth_derivative<typename decltype(t)::type>(); });
+   boost::mp11::mp_for_each<boost::mp11::mp_transform<boost::mp11::mp_identity, all_float_types>>([](auto t) { test_exponentials_and_logarithms<typename decltype(t)::type>(); });
+   boost::mp11::mp_for_each<boost::mp11::mp_transform<boost::mp11::mp_identity, all_float_types>>([](auto t) { test_cbrt<typename decltype(t)::type>(); });
+   boost::mp11::mp_for_each<boost::mp11::mp_transform<boost::mp11::mp_identity, all_float_types>>([](auto t) { test_hypot<typename decltype(t)::type>(); });
+   boost::mp11::mp_for_each<boost::mp11::mp_transform<boost::mp11::mp_identity, all_float_types>>([](auto t) { test_fmin_fmax_copysign<typename decltype(t)::type>(); });
+   boost::mp11::mp_for_each<boost::mp11::mp_transform<boost::mp11::mp_identity, all_float_types>>([](auto t) { test_classification<typename decltype(t)::type>(); });
    return boost::math::test::report_errors();
 }
