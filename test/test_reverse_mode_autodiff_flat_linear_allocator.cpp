@@ -210,6 +210,52 @@ void flat_linear_allocator_test_destruction()
   CHECK_EQUAL(counted::live, 0);
 }
 
+struct throws_on_copy
+{
+  static int live;
+  static int copies_left;
+  throws_on_copy() { ++live; }
+  throws_on_copy(const throws_on_copy&)
+  {
+    if (copies_left-- == 0) {
+      throw std::runtime_error("copy");
+    }
+    ++live;
+  }
+  ~throws_on_copy() { --live; }
+};
+int throws_on_copy::live = 0;
+int throws_on_copy::copies_left = 0;
+
+// A constructor that throws leaves the size right and the allocator usable, also after padding a block.
+void flat_linear_allocator_test_throwing_constructor()
+{
+  for (size_t before : {0, 3, 14, 16}) {
+    for (int copies = 0; copies < 5; ++copies) {
+      {
+        rdiff_detail::flat_linear_allocator<throws_on_copy, 16> a{};
+        a.emplace_back_n(before);
+        throws_on_copy::copies_left = copies;
+        bool threw = false;
+        try {
+          a.emplace_back_contiguous(5);
+        } catch (const std::runtime_error&) {
+          threw = true;
+        }
+        CHECK_EQUAL(threw, true);
+        CHECK_EQUAL(a.size(), static_cast<size_t>(throws_on_copy::live));
+
+        throws_on_copy::copies_left = 100;
+        throws_on_copy* const run = a.emplace_back_contiguous(5);
+        CHECK_EQUAL(a.size(), static_cast<size_t>(throws_on_copy::live));
+        CHECK_EQUAL(run, &a[a.size() - 5]);
+        CHECK_EQUAL(a.contains(a.last_number()), true);
+      }
+      CHECK_EQUAL(throws_on_copy::live, 0);
+    }
+  }
+}
+
 // A contiguous run never straddles a block, and the backward walk visits every element latest first.
 void flat_linear_allocator_test_contiguous()
 {
@@ -416,6 +462,7 @@ int main()
    boost::mp11::mp_for_each<boost::mp11::mp_transform<boost::mp11::mp_identity, all_float_types>>([](auto t) { flat_linear_allocator_test_checkpointing<typename decltype(t)::type>(); });
    boost::mp11::mp_for_each<boost::mp11::mp_transform<boost::mp11::mp_identity, boost::mp11::mp_list<float, double, cpp_bin_float_50>>>([](auto t) { flat_linear_allocator_test_block_reuse<typename decltype(t)::type>(); });
    flat_linear_allocator_test_destruction();
+   flat_linear_allocator_test_throwing_constructor();
    flat_linear_allocator_test_contiguous();
    small_block_tape_test();
    flat_linear_allocator_test_numbering_after_rewinds();

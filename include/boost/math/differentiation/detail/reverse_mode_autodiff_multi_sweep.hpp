@@ -16,7 +16,6 @@
 #include <cstdint>
 #include <iterator>
 #include <limits>
-#include <numeric>
 #include <utility>
 #include <vector>
 #endif
@@ -55,7 +54,6 @@ private:
     gradient_tape<RealType, 1, BOOST_MATH_BUFFER_SIZE> &tape_ = get_active_tape<RealType, 1>();
     std::vector<size_t>                                 outputs_; // indices of nodes
     std::vector<size_t>                                 inputs_;
-    size_t                                              size_ = 0; // of the part of the tape in use
     std::vector<RealType>                               adjoints_;
     std::vector<std::vector<RealType>>                  gradients_;
 
@@ -81,15 +79,10 @@ private:
     static BOOST_MATH_FORCEINLINE void accumulate(RealType *to, const RealType derivative,
                                                   const std::array<RealType, lanes> &adjoint)
     {
-        // Adding derivative * 0 changes nothing, unless the derivative is not finite.
-        if (std::fabs(derivative) <= (std::numeric_limits<RealType>::max)()) {
-            std::transform(adjoint.begin(), adjoint.end(), to, to,
-                           [derivative](const RealType a, const RealType t) { return t + derivative * a; });
-        } else {
-            std::transform(adjoint.begin(), adjoint.end(), to, to, [derivative](const RealType a, const RealType t) {
-                return a == 0 ? t : t + derivative * a;
-            });
-        }
+        // A lane that is 0 is skipped: its derivative may not be finite.
+        std::transform(adjoint.begin(), adjoint.end(), to, to, [derivative](const RealType a, const RealType t) {
+            return a == 0 ? t : t + derivative * a;
+        });
     }
 
     // Sweeps the nodes before index end, last to first.
@@ -134,7 +127,7 @@ private:
     double sweep(size_t first)
     {
         const size_t count = (std::min)(size_t(lanes), outputs_.size() - first);
-        adjoints_.assign(size_ * lanes, RealType(0));
+        adjoints_.assign(tape_.gradient_nodes_.size() * lanes, RealType(0));
         size_t end = 0;
         for (size_t k = 0; k < count; ++k) {
             if (outputs_[first + k] != no_node) {
@@ -151,7 +144,7 @@ private:
         // The tape is left with the adjoints of the last output, as after a sweep for each.
         if (first + count == outputs_.size()) {
             for (size_t i = 0; i < tape_.gradient_nodes_.size(); ++i) {
-                tape_[i].update_adjoint_v(i < size_ ? adjoints_[i * lanes + count - 1] : RealType(0));
+                tape_[i].update_adjoint_v(adjoints_[i * lanes + count - 1]);
             }
         }
         return filled;
@@ -185,14 +178,11 @@ public:
                        [&](const rvar<RealType, 1> &f) { return index_of(f); });
         std::transform(inputs.begin(), inputs.end(), std::back_inserter(inputs_),
                        [&](const rvar<RealType, 1> *x) { return index_of(*x); });
-        const auto after = [](size_t end, size_t i) { return (std::max)(end, i + 1); }; // no_node + 1 is 0
-        size_ = std::accumulate(outputs_.begin(), outputs_.end(), size_t(0), after);
-        size_ = std::accumulate(inputs_.begin(), inputs_.end(), size_, after);
     }
 
     std::vector<std::vector<RealType>> operator()()
     {
-        adjoints_.reserve(size_ * (std::min)(size_t(max_lanes), outputs_.size()));
+        adjoints_.reserve(tape_.gradient_nodes_.size() * (std::min)(size_t(max_lanes), outputs_.size()));
         sweep_all(std::make_index_sequence<log2(max_lanes)>{});
         return std::move(gradients_);
     }

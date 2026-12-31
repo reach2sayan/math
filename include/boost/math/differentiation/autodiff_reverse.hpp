@@ -800,17 +800,13 @@ struct grad_nd_impl<2, RealType, 2, DerivativeOrder_2, std::enable_if_t<std::is_
     std::vector<std::vector<RealType>> operator()(rvar<RealType, 2>                                &f,
                                                   std::vector<rvar<RealType, DerivativeOrder_2> *> &x)
     {
-        auto current_grad = grad(f, x);
-        if (current_grad.size() > multi_sweep<RealType>::max_lanes) {
-            std::vector<const rvar<RealType, 1> *> inputs(x.size());
-            std::transform(x.begin(), x.end(), inputs.begin(),
-                           [](rvar<RealType, DerivativeOrder_2> *xi) { return &(xi->template get_value_at<1>()); });
-            return multi_sweep<RealType>(current_grad, inputs)();
+        if (x.size() <= multi_sweep<RealType>::max_lanes) {
+            return grad_nd_impl<2, RealType, 2, DerivativeOrder_2, int>()(f, x); // the primary template, row by row
         }
-        std::vector<std::vector<RealType>> result(current_grad.size());
-        std::transform(current_grad.begin(), current_grad.end(), result.begin(),
-                       [&](rvar<RealType, 1> &g_i) { return grad(g_i, x); });
-        return result;
+        std::vector<const rvar<RealType, 1> *> inputs(x.size());
+        std::transform(x.begin(), x.end(), inputs.begin(),
+                       [](rvar<RealType, DerivativeOrder_2> *xi) { return &(xi->template get_value_at<1>()); });
+        return multi_sweep<RealType>(grad(f, x), inputs)();
     }
 };
 
