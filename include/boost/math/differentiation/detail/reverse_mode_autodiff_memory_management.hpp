@@ -278,6 +278,8 @@ public:
   friend class flat_linear_allocator_iterator<
     const flat_linear_allocator,
     buffer_size>;
+  template<typename>
+  friend class multi_sweep;
   using value_type = RealType;
   using iterator =
     flat_linear_allocator_iterator<flat_linear_allocator,

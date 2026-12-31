@@ -4,6 +4,7 @@
 //           https://www.boost.org/LICENSE_1_0.txt)
 
 #include "test_autodiff_reverse.hpp"
+#include <algorithm>
 #include <vector>
 
 using namespace rdiff;
@@ -682,6 +683,124 @@ void held_expression_after_rewind(F f, bool rewind_all)
     tape_1.pop_checkpoint();
 }
 
+// The Hessian of f at x against a sweep of the order 1 tape for each row: the same bits, and the same adjoints left.
+template<typename T, typename F>
+void hessian_is_row_by_row(const std::vector<T> &at, F f)
+{
+    auto &tape_2 = get_active_tape<T, 2>();
+    auto &tape_1 = get_active_tape<T, 1>();
+    tape_2.clear();
+    tape_1.clear();
+    std::vector<rvar<T, 2>>   x(at.begin(), at.end());
+    std::vector<rvar<T, 2> *> xs;
+    for (auto &xi : x) {
+        xs.push_back(&xi);
+    }
+    const auto left_adjoints = [&]() {
+        std::vector<T> left;
+        for (auto &xi : x) {
+            left.push_back(xi.get_value().adjoint());
+        }
+        return left;
+    };
+    // NaN is not equal to itself
+    const auto same = [](const T &a, const T &b) {
+        return ((boost::math::isnan)(a) && (boost::math::isnan)(b))
+               || (a == b && (boost::math::signbit)(a) == (boost::math::signbit)(b));
+    };
+    rvar<T, 2> y         = f(x);
+    const auto got       = hess(y, xs);
+    const auto got_left  = left_adjoints();
+    auto       gradient  = grad(y, xs);
+    CHECK_EQUAL(got.size(), at.size());
+    for (std::size_t i = 0; i < gradient.size(); ++i) {
+        const auto want = grad(gradient[i], xs);
+        CHECK_EQUAL(got[i].size(), want.size());
+        for (std::size_t j = 0; j < want.size(); ++j) {
+            CHECK_EQUAL(same(got[i][j], want[j]), true);
+        }
+    }
+    const auto want_left = left_adjoints();
+    for (std::size_t i = 0; i < want_left.size(); ++i) {
+        CHECK_EQUAL(same(got_left[i], want_left[i]), true);
+    }
+    tape_2.clear();
+    tape_1.clear();
+}
+
+template<typename T>
+void hessian_rows()
+{
+    using V = rvar<T, 2>;
+    for (const std::size_t n : {1, 4, 5, 8, 9, 16, 17, 40}) {
+        std::vector<T> at(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            at[i] = T(0.5) + T(i) / 7;
+        }
+        // dense
+        hessian_is_row_by_row(at, [](const std::vector<V> &x) {
+            V s = T(0);
+            for (const auto &xi : x) {
+                s += xi * sin(xi);
+            }
+            return V(exp(s / T(100)) * s);
+        });
+        // The last variable is linear, so its row is constant; the one before it is not used.
+        hessian_is_row_by_row(at, [](const std::vector<V> &x) {
+            V s = T(3) * x.back();
+            for (std::size_t i = 0; i + 2 < x.size(); ++i) {
+                s += x[i] * x[i + 1] * x[0];
+            }
+            return s;
+        });
+        // the derivative of sqrt is infinite at 0, and meets adjoints that are 0
+        at[0] = 0;
+        hessian_is_row_by_row(at, [](const std::vector<V> &x) {
+            V s = sqrt(x[0]);
+            for (const auto &xi : x) {
+                s += xi * xi * xi;
+            }
+            return s;
+        });
+    }
+}
+
+// The order 1 tape spans several blocks.
+void hessian_of_long_tape()
+{
+    using V = rvar<double, 2>;
+    hessian_is_row_by_row(std::vector<double>{0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9}, [](const std::vector<V> &x) {
+        V s = 0.0;
+        for (std::size_t i = 0; i < 20000; ++i) {
+            s = 0.5 * s * x[i % 9] + x[(i + 1) % 9];
+        }
+        return s;
+    });
+}
+
+// The rows of an order 3 function are rvars, those of its gradient's Hessians are not.
+void third_derivatives()
+{
+    std::vector<rvar<double, 3>>   x{0.5, 1.0, 1.5, 2.0, 2.5, 3.0};
+    std::vector<rvar<double, 3> *> xs;
+    for (auto &xi : x) {
+        xs.push_back(&xi);
+    }
+    rvar<double, 3> f = x[0] * x[1] * x[2] + x[3] * x[3] * x[3] * x[4] + x[5];
+    const auto      d = grad_nd<3>(f, xs);
+    for (std::size_t i = 0; i < 6; ++i) {
+        for (std::size_t j = 0; j < 6; ++j) {
+            for (std::size_t k = 0; k < 6; ++k) {
+                std::size_t index[] = {i, j, k};
+                std::sort(index, index + 3);
+                const std::size_t id   = 100 * index[0] + 10 * index[1] + index[2];
+                const double      want = id == 12 ? 1 : id == 333 ? 6 * 2.5 : id == 334 ? 6 * 2.0 : 0;
+                CHECK_EQUAL(static_cast<double>(d[i][j][k]), want);
+            }
+        }
+    }
+}
+
 int main()
 {
    boost::mp11::mp_for_each<boost::mp11::mp_transform<boost::mp11::mp_identity, all_float_types>>([](auto t) { addition<typename decltype(t)::type>(); });
@@ -694,6 +813,11 @@ int main()
    boost::mp11::mp_for_each<boost::mp11::mp_transform<boost::mp11::mp_identity, all_float_types>>([](auto t) { fourth_derivative<typename decltype(t)::type>(); });
    boost::mp11::mp_for_each<boost::mp11::mp_transform<boost::mp11::mp_identity, all_float_types>>([](auto t) { derivatives_from_the_value<typename decltype(t)::type>(); });
    boost::mp11::mp_for_each<boost::mp11::mp_transform<boost::mp11::mp_identity, all_float_types>>([](auto t) { user_defined_expressions<typename decltype(t)::type>(); });
+   hessian_rows<float>();
+   hessian_rows<double>();
+   hessian_rows<long double>();
+   hessian_of_long_tape();
+   third_derivatives();
 #ifdef BOOST_MATH_REVERSE_MODE_ET_ON
    boost::mp11::mp_for_each<boost::mp11::mp_transform<boost::mp11::mp_identity, all_float_types>>([](auto t) {
        using T = typename decltype(t)::type;

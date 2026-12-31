@@ -15,6 +15,8 @@
 #define BOOST_MATH_REVERSE_MODE_ET_ON
 #endif
 
+#define BOOST_MATH_BUFFER_SIZE 65536
+
 #ifdef BOOST_MATH_REVERSE_MODE_ET_ON
 #include <boost/math/differentiation/detail/reverse_mode_autodiff_basic_ops_et.hpp>
 #include <boost/math/differentiation/detail/reverse_mode_autodiff_stl_et.hpp>
@@ -27,6 +29,7 @@
 #include <boost/math/differentiation/detail/reverse_mode_autodiff_erf_overloads.hpp>
 #include <boost/math/differentiation/detail/reverse_mode_autodiff_expression_template_base.hpp>
 #include <boost/math/differentiation/detail/reverse_mode_autodiff_memory_management.hpp>
+#include <boost/math/differentiation/detail/reverse_mode_autodiff_multi_sweep.hpp>
 #include <boost/math/special_functions/acosh.hpp>
 #include <boost/math/special_functions/asinh.hpp>
 #include <boost/math/special_functions/atanh.hpp>
@@ -40,13 +43,13 @@
 #include <boost/math/tools/config.hpp>
 #include <boost/math/tools/promotion.hpp>
 #ifndef BOOST_MATH_BUILD_MODULE
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
 #include <type_traits>
 #include <vector>
 #endif
-#define BOOST_MATH_BUFFER_SIZE 65536
 
 BOOST_MATH_NAMESPACE_BEGIN
 namespace differentiation {
@@ -113,6 +116,8 @@ private:
         gradient_nodes_;
     detail::flat_linear_allocator<gradient_node<RealType, DerivativeOrder> *, buffer_size>
         argument_nodes_;
+    template<typename>
+    friend class detail::multi_sweep;
 
     // compile time check if emplace_back calls on zero
     template<size_t n>
@@ -309,6 +314,8 @@ public:
     template<typename, size_t, size_t>
     friend class gradient_tape; // of any block size
     friend class rvar<RealType, DerivativeOrder>;
+    template<typename>
+    friend class detail::multi_sweep;
 
     gradient_node() = default;
     explicit gradient_node(const size_t n)
@@ -397,6 +404,8 @@ private:
     friend class rvar;
     template<typename>
     friend struct detail::unrecorded;
+    template<typename>
+    friend class detail::multi_sweep;
     static constexpr std::uint64_t unrecorded_number = ~std::uint64_t(0); // of no node
     rvar(detail::unrecorded<rvar>, const RealType &value)
         : value_(detail::unrecorded<inner_t>::make(value))
@@ -795,6 +804,28 @@ struct grad_nd_impl<1, RealType, DerivativeOrder_1, DerivativeOrder_2>
                     std::vector<rvar<RealType, DerivativeOrder_2> *> &x)
     {
         return grad(f, x);
+    }
+};
+
+/** @brief specialization for the Hessian of an order 2 function: every row is a sweep of the same order 1
+ *  tape, so several are done at once */
+template<typename RealType, size_t DerivativeOrder_2>
+struct grad_nd_impl<2, RealType, 2, DerivativeOrder_2, std::enable_if_t<std::is_floating_point<RealType>::value>>
+{
+    std::vector<std::vector<RealType>> operator()(rvar<RealType, 2>                                &f,
+                                                  std::vector<rvar<RealType, DerivativeOrder_2> *> &x)
+    {
+        auto current_grad = grad(f, x);
+        if (current_grad.size() > multi_sweep<RealType>::max_lanes) {
+            std::vector<const rvar<RealType, 1> *> inputs(x.size());
+            std::transform(x.begin(), x.end(), inputs.begin(),
+                           [](rvar<RealType, DerivativeOrder_2> *xi) { return &(xi->template get_value_at<1>()); });
+            return multi_sweep<RealType>(current_grad, inputs)();
+        }
+        std::vector<std::vector<RealType>> result(current_grad.size());
+        std::transform(current_grad.begin(), current_grad.end(), result.begin(),
+                       [&](rvar<RealType, 1> &g_i) { return grad(g_i, x); });
+        return result;
     }
 };
 
