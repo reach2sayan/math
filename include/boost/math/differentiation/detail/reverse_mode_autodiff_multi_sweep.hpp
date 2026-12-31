@@ -6,6 +6,7 @@
 #ifndef REVERSE_MODE_AUTODIFF_MULTI_SWEEP_HPP
 #define REVERSE_MODE_AUTODIFF_MULTI_SWEEP_HPP
 
+#include <boost/math/differentiation/detail/reverse_mode_autodiff_memory_management.hpp>
 #include <boost/math/tools/config.hpp>
 #ifndef BOOST_MATH_BUILD_MODULE
 #include <algorithm>
@@ -48,7 +49,7 @@ class multi_sweep
 
 public:
     // The adjoints of a node fill at most a cache line of 64 bytes.
-    static constexpr size_t max_lanes = sizeof(RealType) < 32 ? 64 / sizeof(RealType) : 2;
+    static constexpr size_t max_lanes = 64 / sizeof(RealType);
 
 private:
     gradient_tape<RealType, 1, BOOST_MATH_BUFFER_SIZE> &tape_ = get_active_tape<RealType, 1>();
@@ -148,9 +149,8 @@ private:
 
         // The tape is left with the adjoints of the last output, as after a sweep for each.
         if (first + count == outputs_.size()) {
-            tape_.zero_grad();
-            for (size_t i = 0; i < size_; ++i) {
-                tape_[i].update_adjoint_v(adjoints_[i * lanes + count - 1]);
+            for (size_t i = 0; i < tape_.gradient_nodes_.size(); ++i) {
+                tape_[i].update_adjoint_v(i < size_ ? adjoints_[i * lanes + count - 1] : RealType(0));
             }
         }
         return filled;

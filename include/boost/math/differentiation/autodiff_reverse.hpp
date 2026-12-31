@@ -15,8 +15,6 @@
 #define BOOST_MATH_REVERSE_MODE_ET_ON
 #endif
 
-#define BOOST_MATH_BUFFER_SIZE 65536
-
 #ifdef BOOST_MATH_REVERSE_MODE_ET_ON
 #include <boost/math/differentiation/detail/reverse_mode_autodiff_basic_ops_et.hpp>
 #include <boost/math/differentiation/detail/reverse_mode_autodiff_stl_et.hpp>
@@ -102,8 +100,8 @@ struct unrecorded<rvar<RealType, DerivativeOrder>>
 template<typename RealType, size_t DerivativeOrder>
 struct edge
 {
-    rvar_t<RealType, DerivativeOrder - 1>     derivative;
-    gradient_node<RealType, DerivativeOrder> *argument;
+    rvar_t<RealType, DerivativeOrder - 1> derivative = unrecorded<rvar_t<RealType, DerivativeOrder - 1>>::make();
+    gradient_node<RealType, DerivativeOrder> *argument = nullptr;
 };
 } // namespace detail
 // manages nodes in computational graph
@@ -115,8 +113,6 @@ class gradient_tape
 private:
     /* type decays to order - 1 to support higher order derivatives */
     using inner_t = rvar_t<RealType, DerivativeOrder - 1>;
-    /* adjoints are the overall derivative, and derivatives are the "local"
-   * derivative */
     detail::flat_linear_allocator<gradient_node<RealType, DerivativeOrder>, buffer_size>
         gradient_nodes_;
     detail::flat_linear_allocator<detail::edge<RealType, DerivativeOrder>, buffer_size> edges_;
@@ -128,7 +124,7 @@ private:
     gradient_node<RealType, DerivativeOrder> *fill_node_at_compile_time(
         std::true_type, gradient_node<RealType, DerivativeOrder> *node_ptr)
     {
-        node_ptr->edges_ = edges_.emplace_back_contiguous(n, {detail::unrecorded<inner_t>::make(), nullptr});
+        node_ptr->edges_ = edges_.emplace_back_contiguous(n);
         return node_ptr;
     }
 
@@ -168,19 +164,13 @@ public:
     // no derivatives or arguments
     gradient_node<RealType, DerivativeOrder> *emplace_leaf_node()
     {
-        gradient_node<RealType, DerivativeOrder> *node = &*gradient_nodes_.emplace_back();
-
-        return node;
+        return &*gradient_nodes_.emplace_back();
     };
 
     // single argument, single derivative
     gradient_node<RealType, DerivativeOrder> *emplace_active_unary_node()
     {
-        gradient_node<RealType, DerivativeOrder> *node = &*gradient_nodes_.emplace_back();
-        node->n_                      = 1;
-        node->edges_                  = edges_.emplace_back_contiguous(1, {inner_t(), nullptr});
-
-        return node;
+        return emplace_active_multi_node<1>();
     };
 
     // arbitrary number of arguments/derivatives (compile time)
@@ -200,7 +190,7 @@ public:
         gradient_node<RealType, DerivativeOrder> *node = &*gradient_nodes_.emplace_back();
         node->n_                      = n;
         if (n > 0) {
-            node->edges_ = edges_.emplace_back_contiguous(n, {detail::unrecorded<inner_t>::make(), nullptr});
+            node->edges_ = edges_.emplace_back_contiguous(n);
         }
         return node;
     };
@@ -212,11 +202,10 @@ public:
     void zero_grad()
     {
         const inner_t zero = RealType(0.0);
-        for (size_t first = 0; first < gradient_nodes_.size(); first += buffer_size) {
-            gradient_node<RealType, DerivativeOrder> *const nodes = &gradient_nodes_[first];
-            const size_t count = (std::min)(buffer_size, gradient_nodes_.size() - first);
-            for (size_t i = 0; i < count; ++i)
-                nodes[i].adjoint_ = zero;
+        if (gradient_nodes_.size() > 0) {
+            gradient_nodes_.for_each_backward_from(
+                &gradient_nodes_[gradient_nodes_.size() - 1],
+                [&zero](gradient_node<RealType, DerivativeOrder> &n) { n.adjoint_ = zero; });
         }
     }
 
@@ -295,8 +284,10 @@ public:
 private:
     size_t n_;
     using inner_t = rvar_t<RealType, DerivativeOrder - 1>;
+    edges_iterator edges_;
+    /* adjoints are the overall derivative, and the derivatives in edges_ are the "local"
+   * derivative */
     mutable inner_t adjoint_;
-    edges_iterator  edges_;
 
 public:
     template<typename, size_t, size_t>
@@ -308,8 +299,8 @@ public:
     gradient_node() = default;
     explicit gradient_node(const size_t n)
         : n_(n)
-        , adjoint_()
         , edges_(nullptr)
+        , adjoint_()
     {}
 
     inner_t get_adjoint_v() const { return adjoint_; }

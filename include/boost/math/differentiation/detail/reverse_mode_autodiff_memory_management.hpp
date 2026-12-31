@@ -26,6 +26,9 @@
 #include <utility>
 #include <vector>
 #endif
+
+#define BOOST_MATH_BUFFER_SIZE 65536
+
 BOOST_MATH_NAMESPACE_BEGIN
 namespace differentiation {
 namespace reverse_mode {
