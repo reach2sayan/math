@@ -98,6 +98,13 @@ struct unrecorded<rvar<RealType, DerivativeOrder>>
         return a.is_unrecorded() && b.is_unrecorded() ? make(a.item() * b.item()) : var(a * b);
     }
 };
+// The derivative of a node in one argument, next to that argument.
+template<typename RealType, size_t DerivativeOrder>
+struct edge
+{
+    rvar_t<RealType, DerivativeOrder - 1>     derivative;
+    gradient_node<RealType, DerivativeOrder> *argument;
+};
 } // namespace detail
 // manages nodes in computational graph
 template<typename RealType, size_t DerivativeOrder, size_t buffer_size = BOOST_MATH_BUFFER_SIZE>
@@ -110,12 +117,9 @@ private:
     using inner_t = rvar_t<RealType, DerivativeOrder - 1>;
     /* adjoints are the overall derivative, and derivatives are the "local"
    * derivative */
-    detail::flat_linear_allocator<inner_t, buffer_size>                   adjoints_;
-    detail::flat_linear_allocator<inner_t, buffer_size>                   derivatives_;
     detail::flat_linear_allocator<gradient_node<RealType, DerivativeOrder>, buffer_size>
         gradient_nodes_;
-    detail::flat_linear_allocator<gradient_node<RealType, DerivativeOrder> *, buffer_size>
-        argument_nodes_;
+    detail::flat_linear_allocator<detail::edge<RealType, DerivativeOrder>, buffer_size> edges_;
     template<typename>
     friend class detail::multi_sweep;
 
@@ -124,8 +128,7 @@ private:
     gradient_node<RealType, DerivativeOrder> *fill_node_at_compile_time(
         std::true_type, gradient_node<RealType, DerivativeOrder> *node_ptr)
     {
-        node_ptr->derivatives_    = derivatives_.emplace_back_contiguous(n, detail::unrecorded<inner_t>::make());
-        node_ptr->argument_nodes_ = argument_nodes_.emplace_back_contiguous(n);
+        node_ptr->edges_ = edges_.emplace_back_contiguous(n, {detail::unrecorded<inner_t>::make(), nullptr});
         return node_ptr;
     }
 
@@ -133,18 +136,17 @@ private:
     gradient_node<RealType, DerivativeOrder> *fill_node_at_compile_time(
         std::false_type, gradient_node<RealType, DerivativeOrder> *node_ptr)
     {
-        node_ptr->derivatives_       = nullptr;
-        node_ptr->argument_adjoints_ = nullptr;
-        node_ptr->argument_nodes_    = nullptr;
+        node_ptr->edges_ = nullptr;
         return node_ptr;
     }
 
 public:
-    /* gradient node stores plain pointers to its adjoint, derivatives and arguments:
+    /* gradient node stores its adjoint, and a plain pointer to its derivatives and arguments:
    * the allocators never move an element (see flat_linear_allocator), and
    * emplace_back_contiguous keeps a node's derivatives/arguments in one block */
     using adjoint_iterator     = inner_t *;
     using derivatives_iterator = inner_t *;
+    using edges_iterator       = detail::edge<RealType, DerivativeOrder> *;
     using gradient_nodes_iterator =
         typename detail::flat_linear_allocator<gradient_node<RealType, DerivativeOrder>,
                                                buffer_size>::iterator;
@@ -159,19 +161,14 @@ public:
     ~gradient_tape() noexcept { clear(); }
     void clear()
     {
-        adjoints_.clear();
-        derivatives_.clear();
         gradient_nodes_.clear();
-        argument_nodes_.clear();
+        edges_.clear();
     }
 
     // no derivatives or arguments
     gradient_node<RealType, DerivativeOrder> *emplace_leaf_node()
     {
         gradient_node<RealType, DerivativeOrder> *node = &*gradient_nodes_.emplace_back();
-        node->adjoint_                = &*adjoints_.emplace_back();
-        node->derivatives_            = derivatives_iterator();    // nullptr;
-        node->argument_nodes_         = argument_nodes_iterator(); // nullptr;
 
         return node;
     };
@@ -181,8 +178,7 @@ public:
     {
         gradient_node<RealType, DerivativeOrder> *node = &*gradient_nodes_.emplace_back();
         node->n_                      = 1;
-        node->adjoint_                = &*adjoints_.emplace_back();
-        node->derivatives_            = &*derivatives_.emplace_back();
+        node->edges_                  = edges_.emplace_back_contiguous(1, {inner_t(), nullptr});
 
         return node;
     };
@@ -194,7 +190,6 @@ public:
         static_assert(n <= buffer_size, "A node cannot have more arguments than buffer_size.");
         gradient_node<RealType, DerivativeOrder> *node = &*gradient_nodes_.emplace_back();
         node->n_                      = n;
-        node->adjoint_                = &*adjoints_.emplace_back();
         // emulate if constexpr
         return fill_node_at_compile_time<n>(std::integral_constant<bool, (n > 0)>{}, node);
     }
@@ -204,10 +199,8 @@ public:
     {
         gradient_node<RealType, DerivativeOrder> *node = &*gradient_nodes_.emplace_back();
         node->n_                      = n;
-        node->adjoint_                = &*adjoints_.emplace_back();
         if (n > 0) {
-            node->derivatives_    = derivatives_.emplace_back_contiguous(n, detail::unrecorded<inner_t>::make());
-            node->argument_nodes_ = argument_nodes_.emplace_back_contiguous(n);
+            node->edges_ = edges_.emplace_back_contiguous(n, {detail::unrecorded<inner_t>::make(), nullptr});
         }
         return node;
     };
@@ -218,8 +211,13 @@ public:
     /* manual reset button for all adjoints */
     void zero_grad()
     {
-        const RealType zero = RealType(0.0);
-        adjoints_.fill(zero);
+        const inner_t zero = RealType(0.0);
+        for (size_t first = 0; first < gradient_nodes_.size(); first += buffer_size) {
+            gradient_node<RealType, DerivativeOrder> *const nodes = &gradient_nodes_[first];
+            const size_t count = (std::min)(buffer_size, gradient_nodes_.size() - first);
+            for (size_t i = 0; i < count; ++i)
+                nodes[i].adjoint_ = zero;
+        }
     }
 
     // return type is an iterator
@@ -240,9 +238,7 @@ public:
     void add_checkpoint()
     {
         gradient_nodes_.add_checkpoint();
-        adjoints_.add_checkpoint();
-        derivatives_.add_checkpoint();
-        argument_nodes_.add_checkpoint();
+        edges_.add_checkpoint();
     };
 
     auto last_checkpoint() { return gradient_nodes_.last_checkpoint(); };
@@ -251,34 +247,26 @@ public:
     void rewind_to_last_checkpoint()
     {
         gradient_nodes_.rewind_to_last_checkpoint();
-        adjoints_.rewind_to_last_checkpoint();
-        derivatives_.rewind_to_last_checkpoint();
-        argument_nodes_.rewind_to_last_checkpoint();
+        edges_.rewind_to_last_checkpoint();
     };
     // Rewinds to the last checkpoint, and removes it: the tape is as it was when that checkpoint was added.
     void pop_checkpoint()
     {
         gradient_nodes_.pop_checkpoint();
-        adjoints_.pop_checkpoint();
-        derivatives_.pop_checkpoint();
-        argument_nodes_.pop_checkpoint();
+        edges_.pop_checkpoint();
     }
     void rewind_to_checkpoint_at(size_t index) // index is "checkpoint" index. so
                                                // order which checkpoint was set
     {
         gradient_nodes_.rewind_to_checkpoint_at(index);
-        adjoints_.rewind_to_checkpoint_at(index);
-        derivatives_.rewind_to_checkpoint_at(index);
-        argument_nodes_.rewind_to_checkpoint_at(index);
+        edges_.rewind_to_checkpoint_at(index);
     }
 
     // rewind to beginning of computational graph
     void rewind()
     {
         gradient_nodes_.rewind();
-        adjoints_.rewind();
-        derivatives_.rewind();
-        argument_nodes_.rewind();
+        edges_.rewind();
     }
 
     // random acces
@@ -302,13 +290,13 @@ public:
         typename gradient_tape<RealType, DerivativeOrder>::derivatives_iterator;
     using argument_nodes_iterator =
         typename gradient_tape<RealType, DerivativeOrder>::argument_nodes_iterator;
+    using edges_iterator = typename gradient_tape<RealType, DerivativeOrder>::edges_iterator;
 
 private:
     size_t n_;
     using inner_t = rvar_t<RealType, DerivativeOrder - 1>;
-    adjoint_iterator        adjoint_;
-    derivatives_iterator    derivatives_;
-    argument_nodes_iterator argument_nodes_;
+    mutable inner_t adjoint_;
+    edges_iterator  edges_;
 
 public:
     template<typename, size_t, size_t>
@@ -320,36 +308,28 @@ public:
     gradient_node() = default;
     explicit gradient_node(const size_t n)
         : n_(n)
-        , adjoint_(nullptr)
-        , derivatives_(nullptr)
+        , adjoint_()
+        , edges_(nullptr)
     {}
-    explicit gradient_node(const size_t                      n,
-                           RealType                         *adjoint,
-                           RealType                         *derivatives,
-                           rvar<RealType, DerivativeOrder> **arguments)
-        : n_(n)
-        , adjoint_(adjoint)
-        , derivatives_(derivatives)
-    { static_cast<void>(arguments); }
 
-    inner_t get_adjoint_v() const { return *adjoint_; }
-    inner_t get_derivative_v(size_t arg_id) const { return derivatives_[static_cast<ptrdiff_t>(arg_id)]; };
+    inner_t get_adjoint_v() const { return adjoint_; }
+    inner_t get_derivative_v(size_t arg_id) const { return edges_[static_cast<ptrdiff_t>(arg_id)].derivative; };
     inner_t get_argument_adjoint_v(size_t arg_id) const
     {
-        return *argument_nodes_[static_cast<ptrdiff_t>(arg_id)]->adjoint_;
+        return edges_[static_cast<ptrdiff_t>(arg_id)].argument->adjoint_;
     }
 
-    adjoint_iterator get_adjoint_ptr() { return adjoint_; }
-    adjoint_iterator get_adjoint_ptr() const { return adjoint_; };
-    void             update_adjoint_v(inner_t value) { *adjoint_ = value; };
-    void update_derivative_v(size_t arg_id, inner_t value) { derivatives_[static_cast<ptrdiff_t>(arg_id)] = value; };
+    adjoint_iterator get_adjoint_ptr() { return &adjoint_; }
+    adjoint_iterator get_adjoint_ptr() const { return &adjoint_; };
+    void             update_adjoint_v(inner_t value) { adjoint_ = value; };
+    void update_derivative_v(size_t arg_id, inner_t value) { edges_[static_cast<ptrdiff_t>(arg_id)].derivative = value; };
     void update_argument_adj_v(size_t arg_id, inner_t value)
     {
-        argument_nodes_[static_cast<ptrdiff_t>(arg_id)]->update_adjoint_v(value);
+        edges_[static_cast<ptrdiff_t>(arg_id)].argument->update_adjoint_v(value);
     };
     void update_argument_ptr_at(size_t arg_id, gradient_node<RealType, DerivativeOrder> *node_ptr)
     {
-        argument_nodes_[static_cast<ptrdiff_t>(arg_id)] = node_ptr;
+        edges_[static_cast<ptrdiff_t>(arg_id)].argument = node_ptr;
     }
 
     static bool is_zero(const RealType &a) { return a == 0; }
@@ -362,17 +342,14 @@ public:
             return;
 
         // A zero adjoint of higher order still carries derivatives: skip only order 1.
-        if (!adjoint_ || is_zero(*adjoint_))
+        if (is_zero(adjoint_))
             return;
 
-        if (!argument_nodes_) // no arguments
-            return;
-
-        if (!derivatives_) // no derivatives
+        if (!edges_) // no arguments
             return;
 
         for (size_t i = 0; i < n_; ++i) {
-            if (!argument_nodes_[i]) // a constant
+            if (!edges_[i].argument) // a constant
                 continue;
             auto adjoint          = get_adjoint_v();
             auto derivative       = get_derivative_v(i);
