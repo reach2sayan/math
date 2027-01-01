@@ -142,7 +142,6 @@ public:
    * emplace_back_contiguous keeps a node's derivatives/arguments in one block */
     using adjoint_iterator     = inner_t *;
     using derivatives_iterator = inner_t *;
-    using edges_iterator       = detail::edge<RealType, DerivativeOrder> *;
     using gradient_nodes_iterator =
         typename detail::flat_linear_allocator<gradient_node<RealType, DerivativeOrder>,
                                                buffer_size>::iterator;
@@ -279,12 +278,11 @@ public:
         typename gradient_tape<RealType, DerivativeOrder>::derivatives_iterator;
     using argument_nodes_iterator =
         typename gradient_tape<RealType, DerivativeOrder>::argument_nodes_iterator;
-    using edges_iterator = typename gradient_tape<RealType, DerivativeOrder>::edges_iterator;
 
 private:
     size_t n_;
     using inner_t = rvar_t<RealType, DerivativeOrder - 1>;
-    edges_iterator edges_;
+    detail::edge<RealType, DerivativeOrder> *edges_;
     /* adjoints are the overall derivative, and the derivatives in edges_ are the "local"
    * derivative */
     mutable inner_t adjoint_;
@@ -795,12 +793,14 @@ struct grad_nd_impl<1, RealType, DerivativeOrder_1, DerivativeOrder_2>
 /** @brief specialization for the Hessian of an order 2 function: every row is a sweep of the same order 1
  *  tape, so several are done at once */
 template<typename RealType, size_t DerivativeOrder_2>
-struct grad_nd_impl<2, RealType, 2, DerivativeOrder_2, std::enable_if_t<std::is_floating_point<RealType>::value>>
+struct grad_nd_impl<2, RealType, 2, DerivativeOrder_2,
+                    std::enable_if_t<std::is_same<RealType, float>::value || std::is_same<RealType, double>::value
+                                     || std::is_same<RealType, long double>::value>>
 {
     std::vector<std::vector<RealType>> operator()(rvar<RealType, 2>                                &f,
                                                   std::vector<rvar<RealType, DerivativeOrder_2> *> &x)
     {
-        if (x.size() <= multi_sweep<RealType>::max_lanes) {
+        if (x.size() <= multi_sweep<RealType>::lanes) {
             return grad_nd_impl<2, RealType, 2, DerivativeOrder_2, int>()(f, x); // the primary template, row by row
         }
         std::vector<const rvar<RealType, 1> *> inputs(x.size());

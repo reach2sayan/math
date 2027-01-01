@@ -5,7 +5,12 @@
 #include "test_autodiff_reverse.hpp"
 #include <cstdint>
 #include <stdexcept>
-#ifndef BOOST_MATH_DISABLE_THREADS
+// On MinGW, destroying the thread_local tape of a worker corrupts the heap.
+#if !defined(BOOST_MATH_DISABLE_THREADS) && !defined(BOOST_MATH_NO_THREAD_LOCAL_WITH_NON_TRIVIAL_TYPES) \
+    && !(defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__))
+#define TEST_TAPE_ON_THREAD
+#endif
+#ifdef TEST_TAPE_ON_THREAD
 #include <thread>
 #endif
 #include <vector>
@@ -432,7 +437,7 @@ void flat_linear_allocator_test_numbering_after_rewinds()
   rewind_to(0);
 }
 
-#ifndef BOOST_MATH_DISABLE_THREADS
+#ifdef TEST_TAPE_ON_THREAD
 // A variable is a constant on a thread that has no active tape yet, where a node can only be on another tape.
 void variable_without_active_tape()
 {
@@ -466,7 +471,7 @@ int main()
    flat_linear_allocator_test_contiguous();
    small_block_tape_test();
    flat_linear_allocator_test_numbering_after_rewinds();
-#ifndef BOOST_MATH_DISABLE_THREADS
+#ifdef TEST_TAPE_ON_THREAD
    variable_without_active_tape();
 #endif
    flat_linear_allocator_test_numbering();

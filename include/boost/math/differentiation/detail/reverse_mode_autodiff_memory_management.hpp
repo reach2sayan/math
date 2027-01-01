@@ -20,7 +20,6 @@
 #include <cstdint>
 #include <functional>
 #include <iterator>
-#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <type_traits>
@@ -251,11 +250,7 @@ private:
   std::vector<size_t> checkpoints_; //{0};
   // Elements are numbered in order of creation, and a number is never used again, not even by another
   // allocator. Within a run {index, number} both count up together; removing elements starts a new run.
-  using number_run = std::pair<size_t, std::uint64_t>;
-  std::vector<number_run> runs_;
-  // Copies of the last two runs: after a rewind to a checkpoint, these hold the elements before it and after it.
-  number_run last_run_;
-  number_run previous_run_{0, (std::numeric_limits<std::uint64_t>::max)()}; // contains no number if there is one run
+  std::vector<std::pair<size_t, std::uint64_t>> runs_;
   // The block of element total_size_, once entered.
   RealType* block_ = nullptr;
 
@@ -266,9 +261,9 @@ private:
   static constexpr std::uint64_t batch_size = std::uint64_t(1) << batch_bits;
   static_assert(batch_bits <= 32 && buffer_size <= batch_size, "a block must fit in a batch of numbers");
   // The number after the current run's last.
-  std::uint64_t next_number() const { return last_run_.second + (total_size_ - last_run_.first); }
+  std::uint64_t next_number() const { return runs_.back().second + (total_size_ - runs_.back().first); }
   // How many numbers the current run's batch has left.
-  std::uint64_t numbers_left() const { return (last_run_.second | (batch_size - 1)) + 1 - next_number(); }
+  std::uint64_t numbers_left() const { return (runs_.back().second | (batch_size - 1)) + 1 - next_number(); }
   // Starts a run at element n, to be called while the elements from n on are still counted. The run goes on
   // from the last number, or in a new batch if this one has less than a block's worth left: elements are
   // numbered without a check until the next block is entered, which is at most a block's worth of them.
@@ -279,9 +274,6 @@ private:
       runs_.pop_back();
     }
     runs_.emplace_back(n, number);
-    last_run_     = runs_.back();
-    previous_run_ = runs_.size() > 1 ? runs_[runs_.size() - 2]
-                                     : number_run(0, (std::numeric_limits<std::uint64_t>::max)());
   }
 
 public:
@@ -358,7 +350,7 @@ private:
   }
 
 public:
-  flat_linear_allocator() : runs_(1, {0, new_batch_of_numbers()}), last_run_(runs_.back()) { slot(0); }
+  flat_linear_allocator() : runs_(1, {0, new_batch_of_numbers()}) { slot(0); }
   flat_linear_allocator(const flat_linear_allocator&) = delete;
   flat_linear_allocator& operator=(const flat_linear_allocator&) = delete;
   flat_linear_allocator(flat_linear_allocator&&) = delete;
@@ -489,12 +481,6 @@ public:
   /** @brief whether the element with this number is still here */
   bool contains(std::uint64_t number) const
   {
-    if (number >= last_run_.second) {
-      return number - last_run_.second < total_size_ - last_run_.first;
-    }
-    if (number >= previous_run_.second) {
-      return number - previous_run_.second < last_run_.first - previous_run_.first;
-    }
     size_t end = total_size_;
     for (auto run = runs_.rbegin(); run != runs_.rend(); ++run) {
       if (number >= run->second) {
